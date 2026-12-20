@@ -9,6 +9,11 @@ honto 電子書籍の一覧ページ（セール一覧など）を全ページ�
 詳細ページを1冊ずつ取得するため時間がかかる。不要なら --no-genre で省略できる。
 ジャンル取得の進み具合（1冊ごとのログ）は -v/--verbose を付けたときだけ表示する。
 
+取得を始める前に、リクエスト数・かかる時間・終了予定日時を見積もって表示し、
+このまま実行するか / ジャンル無しで実行するか / 中止するかを確認する。
+見積もりは最初の確認用リクエストの応答時間と --wait から計算する（見積もり用の追加リクエストはしない）。
+確認を飛ばすには -y/--force を付ける（見積もりの表示は常に行う）。
+
 使い方:
     pip install requests beautifulsoup4
     python3 hontoSalesChecker.py "https://honto.jp/ebook/search_0730_...html?relKw=cp10819222" -o sale.csv
@@ -17,6 +22,7 @@ honto 電子書籍の一覧ページ（セール一覧など）を全ページ�
     python3 hontoSalesChecker.py "URL" -f table   # Markdownの表形式で標準出力
     python3 hontoSalesChecker.py "URL" --start-page 3 --end-page 5   # 3〜5ページ目だけ
     python3 hontoSalesChecker.py "URL" -v          # ジャンル取得のログも表示
+    python3 hontoSalesChecker.py "URL" -y          # 見積もり後の確認を飛ばしてすぐ実行
     python3 hontoSalesChecker.py -h                # このヘルプを表示
 
 受け付けるURL:
@@ -51,8 +57,13 @@ HEADERS = {
 FIELDS = ["ページ", "書名", "著者", "ジャンル", "現在の値段", "元の値段", "割引率", "割引終了年月日", "本の詳細URL"]
 
 
+FETCH_TIMES = []  # 各リクエストの応答時間(秒)。実行時間の見積もりに使う
+
+
 def fetch(session, url):
+    t0 = time.monotonic()
     r = session.get(url, headers=HEADERS, timeout=30)
+    FETCH_TIMES.append(time.monotonic() - t0)
     r.raise_for_status()
     r.encoding = r.apparent_encoding if r.encoding is None else r.encoding
     return BeautifulSoup(r.text, "html.parser")
@@ -262,6 +273,71 @@ def write_table(out, rows, fields=FIELDS):
         print(line(row), file=out)
 
 
+def fmt_duration(sec):
+    sec = int(round(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}時間{m:02d}分{s:02d}秒"
+    if m:
+        return f"{m}分{s:02d}秒"
+    return f"{s}秒"
+
+
+def eta_line(n_requests, per_request):
+    sec = n_requests * per_request
+    finish = dt.datetime.now() + dt.timedelta(seconds=sec)
+    return f"約{fmt_duration(sec)}（終了予定 {finish:%Y-%m-%d %H:%M} ごろ）"
+
+
+def show_estimate(list_reqs, n_items, per_request, args):
+    """見積もりを表示し、ジャンル込み/無しそれぞれの (リクエスト数) を返す。"""
+    genre_reqs = n_items
+    upper = "最大" if args.sale_only else ""
+    print("", file=sys.stderr)
+    print("==== 実行時間の見積もり ====", file=sys.stderr)
+    print(f"  一覧ページ: 残り{list_reqs}回 / 対象作品: {upper}約{n_items}件", file=sys.stderr)
+    print(f"  1リクエストあたり 約{per_request:.1f}秒（待ち{args.wait:g}秒 + 応答"
+          f"{per_request - args.wait:.1f}秒）", file=sys.stderr)
+    if args.no_genre:
+        print(f"  ジャンル無し: {list_reqs}回 → {eta_line(list_reqs, per_request)}", file=sys.stderr)
+    else:
+        total = list_reqs + genre_reqs
+        print(f"  ジャンル込み: {upper}{total}回 → {eta_line(total, per_request)}", file=sys.stderr)
+        print(f"  ジャンル無し(--no-genre): {list_reqs}回 → {eta_line(list_reqs, per_request)}",
+              file=sys.stderr)
+    if args.sale_only and not args.no_genre:
+        print("  ※ --sale-only のジャンル取得は値引き中の作品だけなので、実際はこれより短い",
+              file=sys.stderr)
+    print("============================", file=sys.stderr)
+
+
+def confirm(args):
+    """このまま実行するかを対話で確認。ジャンル無しを選んだら args.no_genre を立てる。"""
+    if args.force:
+        return
+    if not sys.stdin.isatty():
+        die("実行してよいかを確認できません（標準入力が端末ではない）。確認なしで実行するには -y/--force を付けてください")
+    choices = {"y": "このまま実行", "n": "中止"}
+    if not args.no_genre:
+        choices = {"y": "このまま実行", "g": "ジャンル無しで実行", "n": "中止"}
+    prompt = "どうしますか？ " + " / ".join(f"{k}: {v}" for k, v in choices.items()) + " [y]: "
+    while True:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        try:
+            ans = input().strip().lower() or "y"
+        except (EOFError, KeyboardInterrupt):
+            print("", file=sys.stderr)
+            ans = "n"
+        if ans in choices:
+            break
+    if ans == "n":
+        print("中止しました", file=sys.stderr)
+        sys.exit(1)
+    if ans == "g":
+        args.no_genre = True
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__.strip(),
@@ -279,6 +355,8 @@ def main():
                     help="取得を始めるページ番号（表示件数を最大にしたときの番号） 既定1")
     ap.add_argument("-e", "--end-page", type=int,
                     help="取得を終えるページ番号（このページも含む） 既定は最終ページ")
+    ap.add_argument("-y", "--force", action="store_true",
+                    help="見積もり後の「実行しますか？」の確認を飛ばす（見積もりは表示する）")
     ap.add_argument("-v", "--verbose", action="store_true",
                     help="ジャンル取得のログ（1冊ごと）も表示する")
     args = ap.parse_args()
@@ -331,8 +409,24 @@ def main():
                  f"最終ページ {last} まで取得します")
         else:
             end = args.end_page
-    print(f"{args.start_page}〜{end}ページ / 全{last}ページ（{per_page}件表示）を取得します",
+    print(f"{args.start_page}〜{end}ページ / 全{last}ページ（{per_page}件表示）が対象です",
           file=sys.stderr)
+
+    # 見積もり（ここまでのリクエストの応答時間から。追加のリクエストはしない）
+    pages = end - args.start_page + 1
+    list_reqs = pages - (1 if args.start_page <= soup_page <= end else 0)
+    total = total_count(soup)
+    if per_page:
+        upto = end * per_page if total is None else min(total, end * per_page)
+        n_items = max(0, upto - (args.start_page - 1) * per_page)
+    else:
+        n_items = len(soup.select("div.stInfo a.dyTitle")) * pages
+    per_request = args.wait + sum(FETCH_TIMES) / len(FETCH_TIMES)
+    show_estimate(list_reqs, n_items, per_request, args)
+    confirm(args)
+    n_reqs = list_reqs + (0 if args.no_genre else n_items)
+    print(f"開始します: {eta_line(n_reqs, per_request)}", file=sys.stderr)
+    started = time.monotonic()
 
     rows, seen = [], set()
     for page in range(args.start_page, end + 1):
@@ -347,7 +441,6 @@ def main():
                 continue
             seen.add(r["本の詳細URL"])
             rows.append(r)
-    pages = end - args.start_page + 1
     # ページ番号は出力中の最大値の桁数で0埋め（例: 最大23 → 01, 02, ..., 23）
     digits = len(str(max((r["ページ"] for r in rows), default=1)))
     for r in rows:
@@ -378,7 +471,8 @@ def main():
     finally:
         if args.output:
             out.close()
-    print(f"{len(rows)}件 / {pages}ページ", file=sys.stderr)
+    print(f"{len(rows)}件 / {pages}ページ（所要 {fmt_duration(time.monotonic() - started)}）",
+          file=sys.stderr)
 
 
 if __name__ == "__main__":
