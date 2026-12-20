@@ -1,0 +1,78 @@
+# ===== Python =====
+# バイトコード・キャッシュ
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C拡張
+*.so
+
+# パッケージング・ビルド成果物
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+pip-wheel-metadata/
+MANIFEST
+
+# 仮想環境
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# 環境変数・秘密情報
+.env
+.env.*
+!.env.example
+
+# テスト・カバレッジ
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# 型チェッカー・リンター
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ログ
+*.log
+pip-log.txt
+
+# ===== VS Code =====
+# 共有したい設定だけ残し、それ以外は無視
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+*.code-workspace
+
+# Local History 拡張の履歴
+.history/
+
+# ===== OS =====
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# ===== このプロジェクトの出力 =====
+# スクリプトが書き出すCSV（-o で指定したファイル）
+*.csv
